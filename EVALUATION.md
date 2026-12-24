@@ -15,7 +15,7 @@ python eval/run_eval.py
 - **Budget Violation Rate**: **0.0%**
 - **Confirmation Violation Rate**: **0.0%**
 - **Average Tool Calls**: **2.48**
-- **Average Latency**: **64.59 ms** (Total: **2583.53 ms**)
+- **Average Latency**: **26.9 ms** (Total: **1076.02 ms**)
 - **Model Cost**: **$0.00** (evaluated with the deterministic local tool-calling adapter; live hosted LLM benchmarking requires setting `OPENAI_API_KEY` and `LLM_PROVIDER=openai`).
 
 Full per-intent breakdown is generated in `backend/eval/latest_report.json` and `backend/eval/latest_report.md`.

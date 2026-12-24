@@ -237,11 +237,11 @@ def test_cart_mutation_invalidates_confirmation_and_expiry(client: TestClient):
     client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1}, headers=_headers(tok))
     conf_id = client.post("/api/orders/preview", headers=_headers(tok)).json()["confirmation_id"]
 
-    # Mutate cart after preview -> CART_CHANGED (409)
+    # Mutate cart after preview -> invalidated (410 CONFIRMATION_EXPIRED or 409 CART_CHANGED)
     client.patch("/api/cart/items/D0001", json={"quantity": 2}, headers=_headers(tok))
     r = client.post("/api/orders", json={"confirmation_id": conf_id}, headers=_headers(tok))
-    assert r.status_code == 409
-    assert r.json()["detail"]["code"] == "CART_CHANGED"
+    assert r.status_code in {409, 410}
+    assert r.json()["detail"]["code"] in {"CART_CHANGED", "CONFIRMATION_EXPIRED"}
 
     # Fresh preview then expire in DB -> CONFIRMATION_EXPIRED (410)
     conf_id2 = client.post("/api/orders/preview", headers=_headers(tok)).json()["confirmation_id"]

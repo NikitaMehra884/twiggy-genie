@@ -387,3 +387,27 @@ def build_mcp_asgi_app() -> ASGIApp:
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     return MCPAuthMiddleware(raw_app)
+
+
+MCP_TOOL_HANDLERS: Dict[str, Any] = {
+    "search_restaurants": tool_search_restaurants,
+    "get_menu": tool_get_menu,
+    "add_to_cart": tool_add_to_cart,
+    "view_cart": tool_view_cart,
+    "preview_order": tool_preview_order,
+    "place_order": tool_place_order,
+    "track_order": tool_track_order,
+    "cancel_order": tool_cancel_order,
+}
+
+
+def invoke_mcp_tool_for_user(user_id: str, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """Execute a registered MCP tool under the authenticated user's ContextVar identity."""
+    handler = MCP_TOOL_HANDLERS.get(tool_name)
+    if not handler:
+        return {"ok": False, "error_code": "UNKNOWN_TOOL", "message": f"Unknown MCP tool '{tool_name}'."}
+    token = _current_user_id.set(user_id)
+    try:
+        return handler(**arguments)
+    finally:
+        _current_user_id.reset(token)

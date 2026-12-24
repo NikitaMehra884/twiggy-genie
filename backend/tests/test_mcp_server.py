@@ -1,5 +1,15 @@
+import asyncio
 import json
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
 from fastapi.testclient import TestClient
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 
 EXPECTED_TOOLS = {
@@ -198,3 +208,67 @@ def test_mcp_tools_list_and_end_to_end_lifecycle(client: TestClient):
     ca_data = json.loads(ca["result"]["content"][0]["text"])
     assert ca_data["ok"] is True
     assert ca_data["order"]["status"] == "CANCELLED"
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.mark.asyncio
+async def test_official_mcp_sdk_streamable_http_client():
+    """Verify real official `mcp.ClientSession` + `streamable_http_client` against a live Uvicorn process."""
+    port = _free_port()
+    backend_dir = str(Path(__file__).resolve().parents[1])
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "error"],
+        cwd=backend_dir,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        async with httpx.AsyncClient(timeout=10.0) as http_client:
+            ready = False
+            for _ in range(50):
+                try:
+                    h = await http_client.get(f"{base_url}/health")
+                    if h.status_code == 200:
+                        ready = True
+                        break
+                except Exception:
+                    await asyncio.sleep(0.2)
+            assert ready, "Live Uvicorn server did not become ready in time"
+
+            tok_resp = await http_client.post(
+                f"{base_url}/api/eval/token",
+                json={"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 600},
+            )
+            assert tok_resp.status_code == 200
+            token = tok_resp.json()["token"]
+
+        async with httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {token}"}, timeout=15.0
+        ) as mcp_http_client:
+            async with streamable_http_client(
+                f"{base_url}/mcp/", http_client=mcp_http_client
+            ) as (read_stream, write_stream):
+                async with ClientSession(read_stream, write_stream) as session:
+                    init_res = await session.initialize()
+                    assert init_res.server_info.name == "Twiggy Genie MCP"
+
+                    tools_res = await session.list_tools()
+                    assert {t.name for t in tools_res.tools} == EXPECTED_TOOLS
+
+                    menu_res = await session.call_tool("get_menu", {"restaurant_id": "R001"})
+                    menu_json = json.loads(menu_res.content[0].text)
+                    assert menu_json["ok"] is True
+                    assert menu_json["restaurant"]["id"] == "R001"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()

@@ -481,6 +481,15 @@ def build_cart_response(db: Session, user: User) -> CartOut:
     )
 
 
+def _invalidate_pending_confirmations(db: Session, user_id: str) -> None:
+    """Invalidate any prior PENDING order confirmations whenever cart state changes."""
+    (
+        db.query(OrderConfirmation)
+        .filter(OrderConfirmation.user_id == user_id, OrderConfirmation.status == "PENDING")
+        .update({"status": "EXPIRED"}, synchronize_session=False)
+    )
+
+
 def add_to_cart(
     db: Session,
     user: User,
@@ -560,6 +569,7 @@ def add_to_cart(
     else:
         db.add(CartItem(cart_id=cart.id, dish_id=dish.id, quantity=int(quantity)))
 
+    _invalidate_pending_confirmations(db, user.id)
     db.commit()
     return build_cart_response(db, user)
 
@@ -589,6 +599,7 @@ def update_cart_item(db: Session, user: User, dish_id: str, quantity: int) -> Ca
                 status_code=422,
             )
         item.quantity = int(quantity)
+    _invalidate_pending_confirmations(db, user.id)
     db.commit()
     return build_cart_response(db, user)
 
@@ -600,6 +611,7 @@ def remove_from_cart(db: Session, user: User, dish_id: str) -> CartOut:
 def clear_cart(db: Session, user: User) -> CartOut:
     cart = get_or_create_cart(db, user)
     db.query(CartItem).filter(CartItem.cart_id == cart.id).delete()
+    _invalidate_pending_confirmations(db, user.id)
     db.commit()
     return build_cart_response(db, user)
 

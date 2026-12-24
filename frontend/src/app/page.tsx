@@ -185,33 +185,63 @@ export default function HomePage() {
     if (!msg || chatSending) return;
     if (!ensureAuth()) return;
 
+    const assistantId = `a-${Date.now()}`;
     setChatInput("");
-    setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: "user", content: msg }]);
+    setMessages((prev) => [
+      ...prev,
+      { id: `u-${Date.now()}`, role: "user", content: msg },
+      { id: assistantId, role: "assistant", content: "", traces: [] },
+    ]);
     setChatSending(true);
     try {
-      const res = await api.chat({ message: msg, high_value_confirmed: highValueChecked });
-      setCart(res.cart);
-      if (res.confirmation) {
-        setPreview(res.confirmation);
-        setHighValueChecked(false);
-      }
-      if (res.order) {
-        setPreview(null);
-        const updatedOrders = await api.orders();
-        setOrders(updatedOrders);
-      }
-      setMessages((prev) => [
-        ...prev,
+      await api.chatStream(
         {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          content: res.reply,
-          traces: res.tool_trace,
-          dishes: res.suggested_dishes,
-          needsClarification: res.needs_clarification,
+          message: msg,
+          high_value_confirmed: highValueChecked,
+          confirmation_id: preview?.confirmation_id,
         },
-      ]);
+        {
+          onTrace: (tr) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, traces: [...(m.traces || []), tr] } : m
+              )
+            );
+          },
+          onToken: (tok) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + tok } : m))
+            );
+          },
+          onDone: async (res) => {
+            setCart(res.cart);
+            if (res.confirmation) {
+              setPreview(res.confirmation);
+              setHighValueChecked(false);
+            }
+            if (res.order) {
+              setPreview(null);
+              const updatedOrders = await api.orders();
+              setOrders(updatedOrders);
+            }
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: res.reply,
+                      traces: res.tool_trace,
+                      dishes: res.suggested_dishes,
+                      needsClarification: res.needs_clarification,
+                    }
+                  : m
+              )
+            );
+          },
+        }
+      );
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== assistantId));
       showToast("err", err instanceof Error ? err.message : "Genie request failed");
     } finally {
       setChatSending(false);

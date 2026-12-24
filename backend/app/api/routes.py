@@ -14,6 +14,7 @@ from app.api.deps import get_current_user, get_optional_user
 from app.core.config import get_settings
 from app.core.constants import get_demo_coordinates, normalize_allergens, normalize_diet
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit_auth, rate_limit_chat
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models import (
     Cart,
@@ -83,7 +84,7 @@ def health_check(db: Session = Depends(get_db)) -> Dict[str, Any]:
 # Auth & Eval Token Contract (M1)
 # ---------------------------------------------------------------------------
 
-@router.post("/api/auth/signup", response_model=AuthResponse, status_code=201, tags=["Auth"])
+@router.post("/api/auth/signup", response_model=AuthResponse, status_code=201, tags=["Auth"], dependencies=[Depends(rate_limit_auth)])
 def signup(req: SignupRequest, db: Session = Depends(get_db)) -> AuthResponse:
     existing = db.query(User).filter(User.email == req.email.lower()).first()
     if existing:
@@ -125,7 +126,7 @@ def signup(req: SignupRequest, db: Session = Depends(get_db)) -> AuthResponse:
     return AuthResponse(token=token, user=commerce.serialize_profile(user, profile))
 
 
-@router.post("/api/auth/login", response_model=AuthResponse, tags=["Auth"])
+@router.post("/api/auth/login", response_model=AuthResponse, tags=["Auth"], dependencies=[Depends(rate_limit_auth)])
 def login(req: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
     user = db.query(User).filter(User.email == req.email.lower()).first()
     if not user or not verify_password(req.password, user.password_hash):
@@ -527,7 +528,7 @@ async def stream_order_status(
 # Genie AI Agent (M4 + G1)
 # ---------------------------------------------------------------------------
 
-@router.post("/api/agent/chat", response_model=ChatResponse, tags=["Agent"])
+@router.post("/api/agent/chat", response_model=ChatResponse, tags=["Agent"], dependencies=[Depends(rate_limit_chat)])
 def agent_chat(
     req: ChatRequest,
     user: User = Depends(get_current_user),
@@ -543,7 +544,7 @@ def agent_chat(
     )
 
 
-@router.post("/api/agent/chat/stream", tags=["Agent"])
+@router.post("/api/agent/chat/stream", tags=["Agent"], dependencies=[Depends(rate_limit_chat)])
 async def agent_chat_stream(
     req: ChatRequest,
     user: User = Depends(get_current_user),

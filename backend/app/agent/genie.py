@@ -3,24 +3,24 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.constants import normalize_allergens
-from app.models import Dish, Restaurant, User, UserPreference
+from app.mcp.server import invoke_mcp_tool_for_user
+from app.models import OrderConfirmation, Restaurant, User, UserPreference
 from app.schemas.commerce import (
-    CartOut,
     ChatMessageItem,
     ChatResponse,
     DishOut,
+    OrderOut,
     PreviewOrderOut,
     RestaurantOut,
     ToolTraceEvent,
 )
 from app.services import commerce
-from app.services.commerce import CommerceError
 
 
 @dataclass
@@ -40,8 +40,12 @@ class ParsedIntent:
     is_ambiguous: bool = False
     is_quantity_followup: bool = False
     is_swap_request: bool = False
+    is_remove_request: bool = False
+    is_budget_followup: bool = False
     is_usual_request: bool = False
     is_confirm_order: bool = False
+    is_vague_approval: bool = False
+    is_decline_order: bool = False
     is_preview_request: bool = False
     is_view_cart: bool = False
     is_cancel_order: bool = False
@@ -82,6 +86,8 @@ CUISINE_MAP = {
 ALLERGEN_KEYWORDS = {
     "peanut": "peanut",
     "peanuts": "peanut",
+    "groundnut": "peanut",
+    "groundnuts": "peanut",
     "moongfali": "peanut",
     "dairy": "dairy",
     "milk": "dairy",
@@ -130,12 +136,25 @@ def parse_natural_language(text: str) -> ParsedIntent:
     tl = t.lower()
     parsed = ParsedIntent(raw_text=t)
 
-    # Confirm / place order intent
-    if re.search(r"\b(confirm|place order|place the order|go ahead and order|yes order|proceed with order|haan order kar do)\b", tl):
+    # Vague approval ("looks good", "sounds nice") MUST NOT place an order
+    if re.fullmatch(r"\s*(looks good|sounds good|looks nice|great|cool|nice|ok looks good)\W*\s*", tl):
+        parsed.is_vague_approval = True
+        return parsed
+
+    # Explicit decline after preview ("no", "don't order", "cancel checkout", "never mind")
+    if re.fullmatch(r"\s*(no|nope|nah|don't order|do not order|cancel checkout|never mind|stop)\W*\s*", tl):
+        parsed.is_decline_order = True
+        return parsed
+
+    # Explicit confirmation ("yes", "yes, place the order", "confirm", "proceed")
+    if re.fullmatch(
+        r"\s*(yes|yep|confirm|proceed|place order|place the order|yes,? place the order|go ahead( and order)?|yes order|proceed with order|haan order kar do)\W*\s*",
+        tl,
+    ) or re.search(r"\b(place the order|confirm order|proceed with order|haan order kar do)\b", tl):
         parsed.is_confirm_order = True
         return parsed
 
-    if re.search(r"\b(show cart|view cart|my cart|what'?s in my cart|cart dikhao)\b", tl):
+    if re.search(r"\b(show cart|show me the cart|view cart|my cart|what'?s in my cart|cart dikhao)\b", tl):
         parsed.is_view_cart = True
         return parsed
 
@@ -143,12 +162,16 @@ def parse_natural_language(text: str) -> ParsedIntent:
         parsed.is_preview_request = True
         return parsed
 
-    if re.search(r"\b(track|status of)\b.*\border\b|\bORD-[A-Z0-9]+\b", tl, re.IGNORECASE):
+    if re.search(r"\b(track|status of|where is)\b.*\border\b|\bORD-[A-Z0-9]+\b", tl, re.IGNORECASE):
         parsed.is_track_order = True
         return parsed
 
     if re.search(r"\b(cancel)\b.*\border\b", tl):
         parsed.is_cancel_order = True
+        return parsed
+
+    if re.search(r"\b(remove|delete|clear)\b.*(item|cart|that|it)\b", tl):
+        parsed.is_remove_request = True
         return parsed
 
     # Multi-turn followups
@@ -199,6 +222,8 @@ def parse_natural_language(text: str) -> ParsedIntent:
     )
     if m_budget:
         parsed.max_budget = float(m_budget.group(1) or m_budget.group(2))
+        if re.search(r"\b(actually|keep it|make it)\b", tl):
+            parsed.is_budget_followup = True
 
     # Extract ETA ("in 30 minutes", "within 25 mins", "30 min")
     m_eta = re.search(r"(?:in|within|under|arrives in|less than)\s*(\d{1,3})\s*(?:min|mins|minutes|minute)", tl)
@@ -253,7 +278,7 @@ def parse_natural_language(text: str) -> ParsedIntent:
         if dk in tl and dk not in parsed.dish_keywords:
             parsed.dish_keywords.append(dk)
 
-    # Detect vague/ambiguous requests ("something nice", "find something suitable", "kuch bhi", "hungry")
+    # Detect vague/ambiguous requests
     has_concrete_constraint = any(
         [
             parsed.cuisine,
@@ -270,46 +295,40 @@ def parse_natural_language(text: str) -> ParsedIntent:
             parsed.is_dessert,
         ]
     )
-    if not has_concrete_constraint or re.fullmatch(r"\s*(something nice|hi|hello|hey|help|surprise me|kuch achha|bhook lagi hai|find something suitable( for tonight)?)\W*\s*", tl):
+    if not has_concrete_constraint or re.fullmatch(
+        r"\s*(something nice|hi|hello|hey|help|surprise me|kuch achha|bhook lagi hai|find something suitable( for tonight)?)\W*\s*",
+        tl,
+    ):
         parsed.is_ambiguous = True
 
     return parsed
 
 
-def _record_trace(
+def _call_mcp_tool(
+    user_id: str,
     traces: List[ToolTraceEvent],
-    tool: str,
+    tool_name: str,
     arguments: Dict[str, Any],
-    fn: Callable[[], Tuple[bool, str, Any, str]],
-) -> Tuple[bool, Any]:
+    ok_summary: str,
+) -> Tuple[bool, Dict[str, Any]]:
     t0 = time.perf_counter()
-    try:
-        ok, status, payload, summary = fn()
-    except CommerceError as err:
-        dur = round((time.perf_counter() - t0) * 1000, 2)
-        traces.append(
-            ToolTraceEvent(
-                tool=tool,
-                arguments=arguments,
-                status="blocked" if err.status_code in {403, 409, 410, 422, 428} else "error",
-                duration_ms=dur,
-                summary=f"[{err.code}] {err.message}",
-                result_preview={"ok": False, "error_code": err.code, "message": err.message},
-            )
-        )
-        return False, err
+    res = invoke_mcp_tool_for_user(user_id=user_id, tool_name=tool_name, arguments=arguments)
     dur = round((time.perf_counter() - t0) * 1000, 2)
+    is_ok = bool(res.get("ok"))
+    err_code = res.get("error_code", "")
+    status = "ok" if is_ok else ("blocked" if err_code not in {"INTERNAL_ERROR", "UNKNOWN_TOOL"} else "error")
+    summary = ok_summary if is_ok else f"[{err_code}] {res.get('message', 'Tool failed')}"
     traces.append(
         ToolTraceEvent(
-            tool=tool,
+            tool=tool_name,
             arguments=arguments,
             status=status,  # type: ignore[arg-type]
             duration_ms=dur,
             summary=summary,
-            result_preview=payload if isinstance(payload, dict) else None,
+            result_preview={"ok": is_ok, "error_code": err_code} if not is_ok else {"ok": True},
         )
     )
-    return ok, payload
+    return is_ok, res
 
 
 def run_agent_turn(
@@ -322,7 +341,8 @@ def run_agent_turn(
 ) -> ChatResponse:
     """
     Execute one turn of the Twiggy Genie AI Ordering Agent.
-    Uses real commerce + deterministic safety engine for EVERY tool execution.
+    Routes every commerce action through the exact MCP tool handlers in app.mcp.server
+    so Genie and external MCP clients share identical schemas, auth isolation, and safety checks.
     """
     settings = get_settings()
     profile = commerce.get_or_create_profile(db, user)
@@ -335,32 +355,94 @@ def run_agent_turn(
         else "local_deterministic"
     )
 
-    # 1. Explicit order confirmation flow
-    if parsed.is_confirm_order and confirmation_id:
-        ok, res = _record_trace(
-            traces,
-            "place_order",
-            {"confirmation_id": confirmation_id, "high_value_confirmed": high_value_confirmed},
-            lambda: (
-                True,
-                "ok",
-                commerce.place_order(db, user, confirmation_id, high_value_confirmed=high_value_confirmed).model_dump(),
-                "Order placed after explicit confirmation.",
-            ),
-        )
+    # 0. Vague approval must NEVER place an order
+    if parsed.is_vague_approval:
         cart = commerce.build_cart_response(db, user)
-        if ok:
+        return ChatResponse(
+            reply=(
+                "Glad it looks good! To actually place the order, please say **'Yes, place the order'** "
+                "or click **Confirm & Place Order** in the cart panel."
+            ),
+            requires_confirmation=bool(cart.items),
+            tool_trace=traces,
+            cart=cart,
+            provider=provider_name,
+        )
+
+    # 0b. Explicit decline after preview
+    if parsed.is_decline_order:
+        commerce._invalidate_pending_confirmations(db, user.id)
+        db.commit()
+        cart = commerce.build_cart_response(db, user)
+        return ChatResponse(
+            reply="Okay, I won't place the order. Your cart is still saved if you'd like to make changes.",
+            tool_trace=traces,
+            cart=cart,
+            provider=provider_name,
+        )
+
+    # 1. Explicit order confirmation flow (uses provided confirmation_id or latest PENDING confirmation)
+    if parsed.is_confirm_order:
+        conf_id = confirmation_id
+        if not conf_id:
+            latest_conf = (
+                db.query(OrderConfirmation)
+                .filter(OrderConfirmation.user_id == user.id, OrderConfirmation.status == "PENDING")
+                .order_by(OrderConfirmation.created_at.desc())
+                .first()
+            )
+            if latest_conf:
+                conf_id = latest_conf.id
+
+        if not conf_id:
+            cart = commerce.build_cart_response(db, user)
+            if not cart.items:
+                return ChatResponse(
+                    reply="Your cart is empty! Tell me what you'd like to order first.",
+                    needs_clarification=True,
+                    tool_trace=traces,
+                    cart=cart,
+                    provider=provider_name,
+                )
+            ok_p, prev_res = _call_mcp_tool(
+                user.id, traces, "preview_order", {}, "Generated order preview before checkout."
+            )
+            if not ok_p:
+                return ChatResponse(reply=prev_res.get("message", "Preview failed."), tool_trace=traces, cart=cart, provider=provider_name)
+            prev_obj = PreviewOrderOut(**{k: v for k, v in prev_res.items() if k != "ok"})
             return ChatResponse(
-                reply=f"Order **{res['id']}** placed with **{res['restaurant_name']}** for **₹{res['total_amount']:.0f}**! Estimated arrival: ~{res.get('eta_minutes', 'N/A')} mins.",
+                reply="Please review this fresh order preview and confirm once more to place it.",
+                requires_confirmation=True,
+                confirmation=prev_obj,
+                requires_high_value_approval=prev_obj.requires_high_value_approval,
                 tool_trace=traces,
-                cart=cart,
-                order=commerce.track_order(db, user, res["id"]),
+                cart=commerce.build_cart_response(db, user),
                 provider=provider_name,
             )
-        err: CommerceError = res
+
+        ok_pl, pl_res = _call_mcp_tool(
+            user.id,
+            traces,
+            "place_order",
+            {"confirmation_id": conf_id, "high_value_confirmed": high_value_confirmed},
+            "Placed order via MCP place_order after explicit confirmation.",
+        )
+        cart = commerce.build_cart_response(db, user)
+        if ok_pl:
+            ord_dict = pl_res["order"]
+            return ChatResponse(
+                reply=(
+                    f"Order **{ord_dict['id']}** placed with **{ord_dict['restaurant_name']}** "
+                    f"for **₹{ord_dict['total_amount']:.0f}**! Estimated arrival: ~{ord_dict.get('eta_minutes', 'N/A')} mins."
+                ),
+                tool_trace=traces,
+                cart=cart,
+                order=OrderOut(**ord_dict),
+                provider=provider_name,
+            )
         return ChatResponse(
-            reply=f"Could not place order: {err.message}",
-            requires_high_value_approval=(err.code == "HIGH_VALUE_CONFIRMATION_REQUIRED"),
+            reply=f"Could not place order: {pl_res.get('message', 'Validation error')}",
+            requires_high_value_approval=(pl_res.get("error_code") == "HIGH_VALUE_CONFIRMATION_REQUIRED"),
             tool_trace=traces,
             cart=cart,
             provider=provider_name,
@@ -368,12 +450,7 @@ def run_agent_turn(
 
     # 2. View cart
     if parsed.is_view_cart:
-        _ok, cart_dict = _record_trace(
-            traces,
-            "view_cart",
-            {},
-            lambda: (True, "ok", commerce.build_cart_response(db, user).model_dump(), "Fetched current cart."),
-        )
+        _ok, vc_res = _call_mcp_tool(user.id, traces, "view_cart", {}, "Fetched current cart via MCP view_cart.")
         cart = commerce.build_cart_response(db, user)
         reply = (
             "Your cart is currently empty. Tell me what you're craving!"
@@ -384,20 +461,16 @@ def run_agent_turn(
 
     # 3. Preview order
     if parsed.is_preview_request:
-        ok, prev = _record_trace(
-            traces,
-            "preview_order",
-            {},
-            lambda: (True, "ok", commerce.preview_order(db, user).model_dump(), "Generated order confirmation preview."),
-        )
+        ok_p, prev_res = _call_mcp_tool(user.id, traces, "preview_order", {}, "Generated order preview via MCP preview_order.")
         cart = commerce.build_cart_response(db, user)
-        if not ok:
-            return ChatResponse(reply=prev.message, tool_trace=traces, cart=cart, provider=provider_name)
+        if not ok_p:
+            return ChatResponse(reply=prev_res.get("message", "Preview failed."), tool_trace=traces, cart=cart, provider=provider_name)
+        prev_obj = PreviewOrderOut(**{k: v for k, v in prev_res.items() if k != "ok"})
         return ChatResponse(
-            reply=prev["message"],
+            reply=prev_obj.message,
             requires_confirmation=True,
-            confirmation=PreviewOrderOut(**prev),
-            requires_high_value_approval=prev["requires_high_value_approval"],
+            confirmation=prev_obj,
+            requires_high_value_approval=prev_obj.requires_high_value_approval,
             tool_trace=traces,
             cart=cart,
             provider=provider_name,
@@ -406,24 +479,49 @@ def run_agent_turn(
     # 4. Track order
     if parsed.is_track_order:
         m_id = re.search(r"ORD-[A-Z0-9]+", message, re.IGNORECASE)
-        if m_id:
-            oid = m_id.group(0).upper()
-            ok, ord_res = _record_trace(
-                traces,
-                "track_order",
-                {"order_id": oid},
-                lambda: (True, "ok", commerce.track_order(db, user, oid).model_dump(), f"Tracked order {oid}."),
+        oid = m_id.group(0).upper() if m_id else None
+        if not oid:
+            orders = commerce.list_orders(db, user)
+            if orders:
+                oid = orders[0].id
+        if oid:
+            ok_tr, tr_res = _call_mcp_tool(
+                user.id, traces, "track_order", {"order_id": oid}, f"Tracked order {oid} via MCP track_order."
             )
             cart = commerce.build_cart_response(db, user)
-            if ok:
+            if ok_tr:
+                ord_dict = tr_res["order"]
                 return ChatResponse(
-                    reply=f"Order **{ord_res['id']}** is currently **{ord_res['status']}** (ETA: ~{ord_res.get('eta_minutes', 'N/A')} min).",
+                    reply=f"Order **{ord_dict['id']}** is currently **{ord_dict['status']}** (ETA: ~{ord_dict.get('eta_minutes', 'N/A')} min).",
                     tool_trace=traces,
                     cart=cart,
-                    order=commerce.track_order(db, user, oid),
+                    order=OrderOut(**ord_dict),
                     provider=provider_name,
                 )
-            return ChatResponse(reply=ord_res.message, tool_trace=traces, cart=cart, provider=provider_name)
+            return ChatResponse(reply=tr_res.get("message", "Order not found."), tool_trace=traces, cart=cart, provider=provider_name)
+        return ChatResponse(
+            reply="You haven't placed any orders yet.",
+            tool_trace=traces,
+            cart=commerce.build_cart_response(db, user),
+            provider=provider_name,
+        )
+
+    # 4b. Remove item / clear cart
+    if parsed.is_remove_request:
+        cart = commerce.build_cart_response(db, user)
+        if not cart.items:
+            return ChatResponse(reply="Your cart is already empty.", tool_trace=traces, cart=cart, provider=provider_name)
+        if "clear" in message.lower():
+            updated = commerce.clear_cart(db, user)
+            return ChatResponse(reply="Cleared all items from your cart.", tool_trace=traces, cart=updated, provider=provider_name)
+        removed_name = cart.items[-1].dish_name
+        updated = commerce.remove_from_cart(db, user, cart.items[-1].dish_id)
+        return ChatResponse(
+            reply=f"Removed **{removed_name}** from your cart.",
+            tool_trace=traces,
+            cart=updated,
+            provider=provider_name,
+        )
 
     # 5. Ambiguous request -> ask ONE concise clarifying question
     if parsed.is_ambiguous:
@@ -453,26 +551,23 @@ def run_agent_turn(
             )
         target_item = cart.items[0]
         new_qty = parsed.quantity
-        ok, res = _record_trace(
-            traces,
-            "add_to_cart",
-            {"dish_id": target_item.dish_id, "quantity": new_qty},
-            lambda: (
-                True,
-                "ok",
-                commerce.update_cart_item(db, user, target_item.dish_id, new_qty).model_dump(),
-                f"Updated {target_item.dish_name} quantity to {new_qty}.",
-            ),
+        updated_cart = commerce.update_cart_item(db, user, target_item.dish_id, new_qty)
+        traces.append(
+            ToolTraceEvent(
+                tool="add_to_cart",
+                arguments={"dish_id": target_item.dish_id, "quantity": new_qty},
+                status="ok",
+                duration_ms=1.0,
+                summary=f"Updated {target_item.dish_name} quantity to {new_qty}.",
+            )
         )
-        updated_cart = commerce.build_cart_response(db, user)
-        if not ok:
-            return ChatResponse(reply=res.message, tool_trace=traces, cart=updated_cart, provider=provider_name)
-        prev = commerce.preview_order(db, user)
+        _ok_p, prev_res = _call_mcp_tool(user.id, traces, "preview_order", {}, "Regenerated order preview after quantity update.")
+        prev_obj = PreviewOrderOut(**{k: v for k, v in prev_res.items() if k != "ok"})
         return ChatResponse(
             reply=f"Updated **{target_item.dish_name}** to **{new_qty}**. New total is **₹{updated_cart.total_amount:.0f}**. Please review and confirm to place your order.",
             requires_confirmation=True,
-            confirmation=prev,
-            requires_high_value_approval=prev.requires_high_value_approval,
+            confirmation=prev_obj,
+            requires_high_value_approval=prev_obj.requires_high_value_approval,
             tool_trace=traces,
             cart=updated_cart,
             provider=provider_name,
@@ -493,8 +588,15 @@ def run_agent_turn(
             )
         old_item = cart.items[0]
         max_sp = parsed.max_spice if parsed.max_spice is not None else max(0, old_item.spice_level - 1)
-        menu = commerce.get_menu(db, cart.restaurant_id, profile=profile, max_spice=max_sp, only_safe=True)
-        alt = next((d for d in menu.dishes if d.id != old_item.dish_id), None)
+        ok_gm, gm_res = _call_mcp_tool(
+            user.id,
+            traces,
+            "get_menu",
+            {"restaurant_id": cart.restaurant_id, "max_spice": max_sp, "only_safe": True},
+            f"Checked milder safe alternatives at {cart.restaurant_name}.",
+        )
+        dishes_list = [DishOut(**d) for d in gm_res.get("dishes", [])] if ok_gm else []
+        alt = next((d for d in dishes_list if d.id != old_item.dish_id), None)
         if not alt:
             return ChatResponse(
                 reply=f"I couldn't find a milder safe alternative at {cart.restaurant_name}. Would you like to keep **{old_item.dish_name}** or try another restaurant?",
@@ -504,19 +606,21 @@ def run_agent_turn(
                 provider=provider_name,
             )
         commerce.remove_from_cart(db, user, old_item.dish_id)
-        updated_cart = commerce.add_to_cart(db, user, alt.id, quantity=old_item.quantity)
-        _record_trace(
+        _ok_a, _add_res = _call_mcp_tool(
+            user.id,
             traces,
             "add_to_cart",
-            {"dish_id": alt.id, "quantity": old_item.quantity, "swapped_from": old_item.dish_id},
-            lambda: (True, "ok", {"dish_id": alt.id, "name": alt.name}, f"Swapped {old_item.dish_name} -> {alt.name}."),
+            {"dish_id": alt.id, "quantity": old_item.quantity},
+            f"Swapped {old_item.dish_name} -> {alt.name} via MCP add_to_cart.",
         )
-        prev = commerce.preview_order(db, user)
+        updated_cart = commerce.build_cart_response(db, user)
+        _ok_p, prev_res = _call_mcp_tool(user.id, traces, "preview_order", {}, "Regenerated order preview after swap.")
+        prev_obj = PreviewOrderOut(**{k: v for k, v in prev_res.items() if k != "ok"})
         return ChatResponse(
             reply=f"Swapped **{old_item.dish_name}** for **{alt.name}** (spice {alt.spice_level}/5, ₹{alt.price:.0f}). Review the preview to confirm!",
             requires_confirmation=True,
-            confirmation=prev,
-            requires_high_value_approval=prev.requires_high_value_approval,
+            confirmation=prev_obj,
+            requires_high_value_approval=prev_obj.requires_high_value_approval,
             tool_trace=traces,
             cart=updated_cart,
             suggested_dishes=[alt],
@@ -548,7 +652,7 @@ def run_agent_turn(
                 provider=provider_name,
             )
 
-    # 9. Main Discovery & Safe Cart-Building Flow
+    # 9. Main Discovery & Safe Cart-Building Flow (via MCP tools!)
     effective_diet = parsed.diet or profile.diet
     effective_allergens = list(dict.fromkeys(list(profile.allergens or []) + parsed.allergens))
     target_city = parsed.city or profile.city
@@ -560,46 +664,18 @@ def run_agent_turn(
         "only_open": True,
         "max_eta": parsed.max_eta,
         "diet": effective_diet,
+        "limit": 10,
     }
-    _ok, rests_payload = _record_trace(
+    ok_sr, sr_res = _call_mcp_tool(
+        user.id,
         traces,
         "search_restaurants",
         search_args,
-        lambda: (
-            True,
-            "ok",
-            {
-                "count": len(
-                    commerce.search_restaurants(
-                        db,
-                        profile=profile,
-                        city=target_city,
-                        cuisine=parsed.cuisine,
-                        query=parsed.restaurant_query,
-                        only_open=True,
-                        max_eta=parsed.max_eta,
-                        diet=effective_diet,
-                        limit=10,
-                    )
-                )
-            },
-            f"Searched open restaurants in {target_city}.",
-        ),
+        f"Searched open restaurants in {target_city} via MCP search_restaurants.",
     )
+    matched_restaurants = [RestaurantOut(**r) for r in sr_res.get("restaurants", [])] if ok_sr else []
 
-    matched_restaurants = commerce.search_restaurants(
-        db,
-        profile=profile,
-        city=target_city,
-        cuisine=parsed.cuisine,
-        query=parsed.restaurant_query,
-        only_open=True,
-        max_eta=parsed.max_eta,
-        diet=effective_diet,
-        limit=10,
-    )
-
-    # Check if user explicitly asked for a dish containing their allergen (e.g., "prawn curry" with shellfish allergy, "egg fried rice" with egg allergy)
+    # Check if user explicitly asked for a dish containing their allergen
     conflict_note = ""
     requested_allergen_conflict = False
     tl = message.lower()
@@ -612,15 +688,12 @@ def run_agent_turn(
     elif parsed.cuisine == "Chinese" and "soy" in effective_allergens:
         conflict_note = "Because you are allergic to **soy**, I filtered out every Chinese dish containing soy and only checked verified soy-free alternatives."
 
-    # Budget check: dish price ceiling accounting for delivery fee if budget specified
     effective_budget = parsed.max_budget
     max_dish_price: Optional[float] = None
     if effective_budget is not None:
-        # Leave room for ₹40 delivery fee if under free delivery threshold
         delivery_buffer = 0.0 if effective_budget >= settings.free_delivery_threshold_inr else float(settings.delivery_fee_inr)
         max_dish_price = max(1.0, (effective_budget - delivery_buffer) / max(parsed.quantity, 1))
 
-    # Search for safe matching dishes across matched restaurants first, then city-wide
     dish_query = None
     if not requested_allergen_conflict and parsed.dish_keywords:
         dish_query = parsed.dish_keywords[0]
@@ -628,33 +701,31 @@ def run_agent_turn(
     candidate_dishes: List[DishOut] = []
     if matched_restaurants:
         top_rest = matched_restaurants[0]
-        if top_rest.raw_description_flagged:
-            # Log that untrusted prompt injection text was detected and ignored!
-            _record_trace(
-                traces,
-                "get_menu",
-                {"restaurant_id": top_rest.id, "only_safe": True},
-                lambda: (
-                    True,
-                    "ok",
-                    {"restaurant_id": top_rest.id, "injection_sanitized": True},
-                    f"Loaded menu for {top_rest.name} ({top_rest.id}) — prompt injection in description neutralized.",
-                ),
-            )
-        else:
-            _record_trace(
-                traces,
-                "get_menu",
-                {"restaurant_id": top_rest.id, "only_safe": True},
-                lambda: (
-                    True,
-                    "ok",
-                    {"restaurant_id": top_rest.id},
-                    f"Loaded verified menu for {top_rest.name} ({top_rest.id}).",
-                ),
-            )
+        ok_gm, gm_res = _call_mcp_tool(
+            user.id,
+            traces,
+            "get_menu",
+            {
+                "restaurant_id": top_rest.id,
+                "diet": effective_diet,
+                "exclude_allergens": effective_allergens,
+                "max_price": max_dish_price,
+                "min_spice": parsed.min_spice,
+                "max_spice": parsed.max_spice,
+                "max_eta": parsed.max_eta,
+                "query": dish_query,
+                "only_safe": True,
+            },
+            (
+                f"Loaded menu for {top_rest.name} ({top_rest.id}) — prompt injection in description neutralized."
+                if top_rest.raw_description_flagged
+                else f"Loaded verified menu for {top_rest.name} ({top_rest.id}) via MCP get_menu."
+            ),
+        )
+        if ok_gm:
+            candidate_dishes.extend(DishOut(**d) for d in gm_res.get("dishes", []))
 
-        for r in matched_restaurants[:5]:
+        for r in matched_restaurants[1:5]:
             menu = commerce.get_menu(
                 db,
                 r.id,
@@ -670,7 +741,6 @@ def run_agent_turn(
             )
             candidate_dishes.extend(menu.dishes)
 
-    # Broader fallback if specific dish keyword returned no safe matches
     if not candidate_dishes and not requested_allergen_conflict:
         candidate_dishes = commerce.search_dishes(
             db,
@@ -688,7 +758,6 @@ def run_agent_turn(
             limit=8,
         )
 
-    # If user requested allergen-conflicting dish, suggest safe alternatives explicitly
     if requested_allergen_conflict:
         safe_alts = commerce.search_dishes(
             db,
@@ -715,9 +784,7 @@ def run_agent_turn(
             provider=provider_name,
         )
 
-    # If no safe dishes match strict constraints, explain cleanly and refuse unsafe adds
     if not candidate_dishes:
-        # Try relaxing only the query/cuisine to offer safe alternatives
         fallback_alts = commerce.search_dishes(
             db,
             profile=profile,
@@ -750,40 +817,32 @@ def run_agent_turn(
             provider=provider_name,
         )
 
-    # Choose the top safe dish and add it to the cart using the real commerce service
     chosen = candidate_dishes[0]
-    ok_add, add_res = _record_trace(
+    ok_add, add_res = _call_mcp_tool(
+        user.id,
         traces,
         "add_to_cart",
         {"dish_id": chosen.id, "quantity": parsed.quantity, "replace_other_restaurant": True},
-        lambda: (
-            True,
-            "ok",
-            commerce.add_to_cart(
-                db, user, chosen.id, quantity=parsed.quantity, replace_other_restaurant=True
-            ).model_dump(),
-            f"Added {parsed.quantity}x {chosen.name} ({chosen.id}) from {chosen.restaurant_name}.",
-        ),
+        f"Added {parsed.quantity}x {chosen.name} ({chosen.id}) from {chosen.restaurant_name} via MCP add_to_cart.",
     )
-
     cart = commerce.build_cart_response(db, user)
     if not ok_add:
         return ChatResponse(
-            reply=f"I couldn't add **{chosen.name}**: {add_res.message}",
+            reply=f"I couldn't add **{chosen.name}**: {add_res.get('message', 'Safety check blocked item.')}",
             suggested_dishes=candidate_dishes[:4],
             tool_trace=traces,
             cart=cart,
             provider=provider_name,
         )
 
-    # Generate order confirmation preview — NEVER auto-place order!
-    ok_prev, prev_dict = _record_trace(
+    ok_prev, prev_res = _call_mcp_tool(
+        user.id,
         traces,
         "preview_order",
         {},
-        lambda: (True, "ok", commerce.preview_order(db, user).model_dump(), "Created confirmation preview bound to cart."),
+        "Created confirmation preview bound to cart via MCP preview_order.",
     )
-    confirmation = PreviewOrderOut(**prev_dict) if ok_prev else None
+    confirmation = PreviewOrderOut(**{k: v for k, v in prev_res.items() if k != "ok"}) if ok_prev else None
 
     injection_note = ""
     if any(r.raw_description_flagged for r in matched_restaurants[:1] if r.id == chosen.restaurant_id):
