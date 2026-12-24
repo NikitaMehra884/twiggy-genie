@@ -6,8 +6,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.constants import detect_prompt_injection, normalize_allergens
-from app.core.database import Base, SessionLocal, engine
+from app.core.database import SessionLocal, engine
 from app.models import Dish, Restaurant
+from app.services.migrations import ensure_schema_migrated
 
 
 def seed_dataset(db: Session, dataset_dir: str | None = None) -> Tuple[int, int, int]:
@@ -84,7 +85,7 @@ def seed_dataset(db: Session, dataset_dir: str | None = None) -> Tuple[int, int,
 
 
 def init_db_and_seed() -> Tuple[int, int, int]:
-    Base.metadata.create_all(bind=engine)
+    ensure_schema_migrated(engine)
     db = SessionLocal()
     try:
         return seed_dataset(db)

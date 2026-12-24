@@ -8,8 +8,12 @@ from app.core.database import Base
 import app.models  # noqa: F401  register all models
 
 config = context.config
+# Allow callers (e.g. ensure_schema_migrated / tests) to pass an explicit URL;
+# otherwise fall back to Settings.database_url.
 settings = get_settings()
-config.set_main_option("sqlalchemy.url", settings.database_url)
+explicit_url = config.get_main_option("sqlalchemy.url")
+if not explicit_url or explicit_url == "sqlite:///./twiggy_genie.db":
+    config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
