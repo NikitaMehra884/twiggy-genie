@@ -9,12 +9,15 @@ from app.core.config import get_settings
 settings = get_settings()
 
 connect_args = {"check_same_thread": False} if settings.is_sqlite else {}
-engine = create_engine(
-    settings.database_url,
-    connect_args=connect_args,
-    pool_pre_ping=True,
-    future=True,
-)
+engine_kwargs = {
+    "connect_args": connect_args,
+    "pool_pre_ping": True,
+    "future": True,
+}
+if not settings.is_sqlite:
+    engine_kwargs["pool_recycle"] = 300
+
+engine = create_engine(settings.database_url, **engine_kwargs)
 
 if settings.is_sqlite:
     @event.listens_for(engine, "connect")

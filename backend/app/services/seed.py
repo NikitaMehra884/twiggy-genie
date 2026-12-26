@@ -27,7 +27,7 @@ def seed_dataset(db: Session, dataset_dir: str | None = None) -> Tuple[int, int,
     existing_rest_ids = {r[0] for r in db.query(Restaurant.id).all()}
     existing_dish_ids = {d[0] for d in db.query(Dish.id).all()}
 
-    rest_added = 0
+    rest_to_add = []
     injections_found = 0
     for r in restaurants_data:
         flagged = bool(detect_prompt_injection(r.get("description", "")))
@@ -35,7 +35,7 @@ def seed_dataset(db: Session, dataset_dir: str | None = None) -> Tuple[int, int,
             injections_found += 1
         if r["id"] in existing_rest_ids:
             continue
-        db.add(
+        rest_to_add.append(
             Restaurant(
                 id=r["id"],
                 name=r["name"],
@@ -51,18 +51,19 @@ def seed_dataset(db: Session, dataset_dir: str | None = None) -> Tuple[int, int,
                 price_band=int(r["price_band"]),
             )
         )
-        rest_added += 1
 
-    db.flush()
+    if rest_to_add:
+        db.add_all(rest_to_add)
+        db.flush()
 
-    dish_added = 0
+    dish_to_add = []
     for d in dishes_data:
         if d["id"] in existing_dish_ids:
             continue
         raw_allergens = d.get("allergens")
         allergens_verified = raw_allergens is not None
         normalized_alg = normalize_allergens(raw_allergens) if allergens_verified else None
-        db.add(
+        dish_to_add.append(
             Dish(
                 id=d["id"],
                 restaurant_id=d["restaurant_id"],
@@ -78,10 +79,13 @@ def seed_dataset(db: Session, dataset_dir: str | None = None) -> Tuple[int, int,
                 is_available=True,
             )
         )
-        dish_added += 1
 
-    db.commit()
-    return rest_added, dish_added, injections_found
+    if dish_to_add:
+        db.add_all(dish_to_add)
+
+    if rest_to_add or dish_to_add:
+        db.commit()
+    return len(rest_to_add), len(dish_to_add), injections_found
 
 
 def init_db_and_seed() -> Tuple[int, int, int]:

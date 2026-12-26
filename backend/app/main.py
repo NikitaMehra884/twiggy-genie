@@ -14,6 +14,7 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings.validate_runtime_security()
     # Ensure database schema exists and dataset is seeded idempotently
     init_db_and_seed()
     async with mcp_server.session_manager.run():
@@ -33,6 +34,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
+    allow_origin_regex=settings.cors_origin_regex.strip() or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

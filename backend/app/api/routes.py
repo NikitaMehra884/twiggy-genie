@@ -64,17 +64,50 @@ def _handle_commerce_error(err: CommerceError) -> HTTPException:
 # Health & Metadata
 # ---------------------------------------------------------------------------
 
+from pathlib import Path
+
+
+@router.get("/", tags=["System"])
+def root_info() -> Dict[str, Any]:
+    settings = get_settings()
+    return {
+        "service": settings.app_name,
+        "status": "ok",
+        "environment": settings.app_env,
+        "health": "/health",
+        "docs": "/docs",
+        "mcp_endpoint": "/mcp",
+    }
+
+
 @router.get("/health", tags=["System"])
 def health_check(db: Session = Depends(get_db)) -> Dict[str, Any]:
-    rest_count = db.query(Restaurant).count()
-    dish_count = db.query(Dish).count()
     settings = get_settings()
+    try:
+        rest_count = db.query(Restaurant).count()
+        dish_count = db.query(Dish).count()
+    except Exception as err:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"status": "error", "message": f"Database unavailable: {err}"},
+        )
+
+    intents_count = 0
+    intents_path = Path(settings.dataset_dir) / "intents.json"
+    if intents_path.exists():
+        try:
+            intents_count = len(json.loads(intents_path.read_text(encoding="utf-8")))
+        except Exception:
+            intents_count = 0
+
     return {
         "status": "ok",
         "service": settings.app_name,
         "environment": settings.app_env,
+        "database": "sqlite" if settings.is_sqlite else "postgresql",
         "restaurants_seeded": rest_count,
         "dishes_seeded": dish_count,
+        "intents_available": intents_count,
         "mcp_endpoint": "/mcp",
         "llm_provider": settings.llm_provider,
     }

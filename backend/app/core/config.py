@@ -1,11 +1,19 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import List
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BASE_DIR.parent
+
+INSECURE_DEFAULT_SECRETS = {
+    "",
+    "dev-only-change-me-in-production-twiggy-genie-2026",
+    "change-this-to-a-long-random-secret-in-production",
+    "change-this-in-production",
+}
 
 
 class Settings(BaseSettings):
@@ -26,6 +34,7 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 1440
 
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    cors_origin_regex: str = ""
 
     confirmation_ttl_seconds: int = 600
     high_value_threshold_inr: int = 2000
@@ -46,13 +55,35 @@ class Settings(BaseSettings):
     mcp_public_url: str = "http://localhost:8000/mcp"
     dataset_dir: str = str(PROJECT_ROOT / "data" / "twiggy_genie_v1")
 
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, value: str) -> str:
+        if not isinstance(value, str):
+            return value
+        url = value.strip()
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg2://" + url[len("postgres://"):]
+        if url.startswith("postgresql://"):
+            return "postgresql+psycopg2://" + url[len("postgresql://"):]
+        return url
+
     @property
     def cors_origin_list(self) -> List[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
 
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production"
+
+    def validate_runtime_security(self) -> None:
+        if self.is_production and self.jwt_secret.strip() in INSECURE_DEFAULT_SECRETS:
+            raise ValueError(
+                "JWT_SECRET must be set to a strong random secret when APP_ENV=production."
+            )
 
 
 @lru_cache
