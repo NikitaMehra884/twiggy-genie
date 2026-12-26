@@ -181,7 +181,7 @@ export function CartPanel({
       {items.length > 0 && cart && (
         <div className="mt-4 space-y-2.5 border-t border-navy-800 pt-3 text-xs">
           <div className="flex justify-between text-slate-400">
-            <span>Subtotal ({cart.item_count} items)</span>
+            <span>Subtotal ({cart.item_count} {cart.item_count === 1 ? "item" : "items"})</span>
             <span>₹{cart.subtotal.toFixed(0)}</span>
           </div>
           <div className="flex justify-between text-slate-400">

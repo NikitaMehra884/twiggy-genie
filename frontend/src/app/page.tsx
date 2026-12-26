@@ -64,6 +64,27 @@ const SAMPLE_PROMPTS = [
 const CITIES = ["All", "Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const ALLERGENS = ["peanut", "dairy", "gluten", "soy", "tree_nut", "egg", "shellfish"];
 
+function renderFormattedText(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code key={idx} className="rounded bg-navy-900 px-1 py-0.5 font-mono text-[12px] text-brand-300">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 export default function HomePage() {
   const [tab, setTab] = useState<Tab>("chat");
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -394,8 +415,8 @@ export default function HomePage() {
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="text-base font-bold tracking-tight text-white">Twiggy Genie</span>
-                <span className="rounded-full border border-brand-500/40 bg-brand-500/15 px-2 py-0.5 text-[10px] font-semibold text-brand-400">
+                <span className="whitespace-nowrap text-base font-bold tracking-tight text-white">Twiggy Genie</span>
+                <span className="hidden shrink-0 whitespace-nowrap rounded-full border border-brand-500/40 bg-brand-500/15 px-2 py-0.5 text-[10px] font-semibold text-brand-400 lg:inline-flex">
                   MCP + Safety Engine
                 </span>
               </div>
@@ -421,7 +442,7 @@ export default function HomePage() {
                 <button
                   key={item.id}
                   onClick={() => setTab(item.id as Tab)}
-                  className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-medium transition lg:px-3 ${
                     tab === item.id
                       ? "bg-brand-500 text-white shadow-md shadow-brand-500/20"
                       : "text-slate-300 hover:bg-navy-800 hover:text-white"
@@ -546,7 +567,7 @@ export default function HomePage() {
                           : "border border-navy-800 bg-navy-950/80 text-slate-200"
                       }`}
                     >
-                      <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
+                      <p className="whitespace-pre-wrap leading-relaxed">{renderFormattedText(m.content)}</p>
 
                       {/* Tool Execution Trace */}
                       {m.traces && m.traces.length > 0 && (
