@@ -18,6 +18,8 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("Arjun Mehta");
+  const [phone, setPhone] = useState("");
+  const [address, setAddress] = useState("");
   const [city, setCity] = useState("Bengaluru");
   const [diet, setDiet] = useState("veg");
   const [allergens, setAllergens] = useState<string[]>(["peanut"]);
@@ -52,6 +54,8 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
           email,
           password,
           full_name: fullName,
+          phone: phone.trim() || undefined,
+          address: address.trim() || undefined,
           city,
           diet,
           allergens,
@@ -93,7 +97,10 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
             <button
               key={m}
               type="button"
-              onClick={() => setMode(m)}
+              onClick={() => {
+                setMode(m);
+                setError(null);
+              }}
               className={`rounded-lg py-2 capitalize transition ${
                 mode === m ? "bg-brand-500 text-white" : "text-slate-400 hover:text-white"
               }`}
@@ -113,15 +120,38 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
           {mode !== "demo" && (
             <>
               {mode === "signup" && (
-                <div>
-                  <label className="mb-1 block text-xs text-slate-400">Full Name</label>
-                  <input
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    className="w-full rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-white outline-none focus:border-brand-500"
-                  />
-                </div>
+                <>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Full Name</label>
+                    <input
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      className="w-full rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-white outline-none focus:border-brand-500"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">Phone (optional)</label>
+                      <input
+                        type="tel"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="+91 98765 43210"
+                        className="w-full rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-white outline-none focus:border-brand-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">Delivery Address</label>
+                      <input
+                        value={address}
+                        onChange={(e) => setAddress(e.target.value)}
+                        placeholder="Flat, Street, Area"
+                        className="w-full rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-white outline-none focus:border-brand-500"
+                      />
+                    </div>
+                  </div>
+                </>
               )}
               <div>
                 <label className="mb-1 block text-xs text-slate-400">Email</label>

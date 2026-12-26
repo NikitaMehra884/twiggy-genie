@@ -102,6 +102,20 @@ def get_or_create_cart(db: Session, user: User) -> Cart:
     return cart
 
 
+def format_delivery_address(profile: UserProfile) -> str:
+    base = (profile.address or "").strip()
+    if not base:
+        return ""
+    parts = [base]
+    landmark = (getattr(profile, "landmark", None) or "").strip()
+    postal = (getattr(profile, "postal_code", None) or "").strip()
+    if landmark and landmark.lower() not in base.lower():
+        parts.append(f"Near {landmark}")
+    if postal and postal not in base:
+        parts.append(postal)
+    return ", ".join(parts)
+
+
 def serialize_profile(user: User, profile: UserProfile) -> ProfileResponse:
     return ProfileResponse(
         user_id=user.id,
@@ -110,7 +124,10 @@ def serialize_profile(user: User, profile: UserProfile) -> ProfileResponse:
         diet=profile.diet,
         allergens=list(profile.allergens or []),
         city=profile.city,
+        phone=getattr(profile, "phone", None),
         address=profile.address,
+        landmark=getattr(profile, "landmark", None),
+        postal_code=getattr(profile, "postal_code", None),
         lat=profile.lat,
         lng=profile.lng,
         is_demo_address=bool(profile.is_demo_address),
@@ -477,17 +494,23 @@ def build_cart_response(db: Session, user: User) -> CartOut:
         budget_ok=budget_ok,
         user_budget=user_budget,
         requires_high_value_approval=hv_required,
+        delivery_address=format_delivery_address(profile),
+        is_demo_address=bool(profile.is_demo_address),
         safety_warnings=deduped_warnings,
     )
 
 
 def _invalidate_pending_confirmations(db: Session, user_id: str) -> None:
-    """Invalidate any prior PENDING order confirmations whenever cart state changes."""
+    """Invalidate any prior PENDING order confirmations whenever cart or address changes."""
     (
         db.query(OrderConfirmation)
         .filter(OrderConfirmation.user_id == user_id, OrderConfirmation.status == "PENDING")
         .update({"status": "EXPIRED"}, synchronize_session=False)
     )
+
+
+def invalidate_pending_confirmations(db: Session, user_id: str) -> None:
+    _invalidate_pending_confirmations(db, user_id)
 
 
 def add_to_cart(
@@ -628,6 +651,14 @@ def preview_order(db: Session, user: User) -> PreviewOrderOut:
 
     # Revalidate every item against current DB state
     profile = get_or_create_profile(db, user)
+    formatted_address = format_delivery_address(profile)
+    if len((profile.address or "").strip()) < 5:
+        raise CommerceError(
+            "A valid delivery address is required before previewing or placing an order. "
+            "Please add your delivery address in your Safety Profile.",
+            code="ADDRESS_REQUIRED",
+            status_code=422,
+        )
     for item in cart_out.items:
         dish = db.query(Dish).options(joinedload(Dish.restaurant)).filter(Dish.id == item.dish_id).first()
         if not dish:
@@ -645,6 +676,7 @@ def preview_order(db: Session, user: User) -> PreviewOrderOut:
         [i.model_dump() for i in cart_out.items],
         restaurant_id=rest_id,
         total_amount=cart_out.total_amount,
+        delivery_address=formatted_address,
     )
     conf_id = f"cnf_{uuid.uuid4().hex[:16]}"
     expires_at = utcnow() + timedelta(seconds=settings.confirmation_ttl_seconds)
@@ -678,10 +710,13 @@ def preview_order(db: Session, user: User) -> PreviewOrderOut:
         status="PENDING",
         expires_at=expires_at.isoformat(),
         cart=cart_out,
+        delivery_address=formatted_address,
+        is_demo_address=bool(profile.is_demo_address),
         requires_high_value_approval=cart_out.requires_high_value_approval,
         high_value_threshold=float(settings.high_value_threshold_inr),
         message=(
-            f"Order preview ready for ₹{cart_out.total_amount:.0f} from {cart_out.restaurant_name}. "
+            f"Order preview ready for ₹{cart_out.total_amount:.0f} from {cart_out.restaurant_name} "
+            f"delivering to {formatted_address}. "
             f"Call place_order with confirmation_id '{conf_id}' after explicit user approval.{hv_msg}"
         ),
     )
@@ -725,25 +760,36 @@ def place_order(
             status_code=410,
         )
 
-    # Revalidate current cart state matches confirmation snapshot
+    # Revalidate current cart state & delivery address match confirmation snapshot
     cart_out = build_cart_response(db, user)
     if not cart_out.items:
         raise CommerceError("Cart is empty.", code="EMPTY_CART", status_code=400)
+
+    profile = get_or_create_profile(db, user)
+    formatted_address = format_delivery_address(profile)
+    if len((profile.address or "").strip()) < 5:
+        raise CommerceError(
+            "A valid delivery address is required to place a delivery order. "
+            "Please add your delivery address in your Safety Profile.",
+            code="ADDRESS_REQUIRED",
+            status_code=422,
+        )
 
     current_hash = compute_cart_hash(
         [i.model_dump() for i in cart_out.items],
         restaurant_id=cart_out.restaurant_id or "",
         total_amount=cart_out.total_amount,
+        delivery_address=formatted_address,
     )
     if current_hash != conf.cart_hash:
         raise CommerceError(
-            "Cart contents or prices changed after preview_order. Please call preview_order again.",
+            "Cart contents, prices, or delivery address changed after preview_order. "
+            "Please call preview_order again.",
             code="CART_CHANGED",
             status_code=409,
         )
 
     # Revalidate safety constraints & restaurant availability
-    profile = get_or_create_profile(db, user)
     for item in cart_out.items:
         dish = db.query(Dish).options(joinedload(Dish.restaurant)).filter(Dish.id == item.dish_id).first()
         if not dish:
@@ -798,7 +844,7 @@ def place_order(
         total_amount=cart_out.total_amount,
         eta_minutes=cart_out.eta_minutes,
         eta_verified=cart_out.eta_verified,
-        delivery_address=profile.address,
+        delivery_address=formatted_address,
         created_at=now,
         updated_at=now,
     )

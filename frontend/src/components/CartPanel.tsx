@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  MapPin,
   Minus,
   Plus,
   ShieldCheck,
@@ -23,6 +24,7 @@ interface CartPanelProps {
   onClearCart: () => void;
   onPreviewOrder: () => void;
   onPlaceOrder: (confirmationId: string, highValueConfirmed: boolean) => void;
+  onEditAddress?: () => void;
   busy: boolean;
 }
 
@@ -35,9 +37,12 @@ export function CartPanel({
   onClearCart,
   onPreviewOrder,
   onPlaceOrder,
+  onEditAddress,
   busy,
 }: CartPanelProps) {
   const items = cart?.items || [];
+  const deliveryAddress = (preview?.delivery_address || cart?.delivery_address || "").trim();
+  const hasAddress = deliveryAddress.length >= 5;
 
   return (
     <aside className="flex flex-col rounded-2xl border border-navy-700/80 bg-navy-900/90 p-5 shadow-2xl backdrop-blur">
@@ -203,11 +208,49 @@ export function CartPanel({
             <span className="text-brand-400">₹{cart.total_amount.toFixed(0)}</span>
           </div>
 
+          <div
+            className={`rounded-xl border p-2.5 text-[11px] ${
+              hasAddress
+                ? "border-navy-800 bg-navy-950/70 text-slate-300"
+                : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-1.5">
+                <MapPin className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${hasAddress ? "text-brand-400" : "text-rose-400"}`} />
+                <div>
+                  <span className="font-semibold text-white">
+                    {hasAddress ? "Delivering to" : "Delivery address required"}
+                  </span>
+                  {hasAddress ? (
+                    <p className="mt-0.5 text-slate-300">
+                      {deliveryAddress}
+                      {(preview?.is_demo_address ?? cart.is_demo_address) && (
+                        <span className="ml-1 rounded bg-navy-800 px-1.5 py-0.5 text-[10px] text-amber-300">demo</span>
+                      )}
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-rose-200">Add a valid delivery address before previewing or placing an order.</p>
+                  )}
+                </div>
+              </div>
+              {onEditAddress && (
+                <button
+                  type="button"
+                  onClick={onEditAddress}
+                  className="shrink-0 rounded-lg bg-navy-800 px-2 py-1 text-[10px] font-medium text-brand-300 hover:bg-navy-700"
+                >
+                  {hasAddress ? "Edit" : "Add"}
+                </button>
+              )}
+            </div>
+          </div>
+
           {!preview ? (
             <button
               onClick={onPreviewOrder}
-              disabled={busy}
-              className="mt-2 w-full rounded-xl bg-brand-500 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-brand-500/25 transition hover:bg-brand-600 disabled:opacity-50"
+              disabled={busy || !hasAddress}
+              className="mt-2 w-full rounded-xl bg-brand-500 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-brand-500/25 transition hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Preview Order & Get Confirmation ID
             </button>

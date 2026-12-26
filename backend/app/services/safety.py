@@ -147,9 +147,15 @@ def compute_delivery_fee(subtotal: float) -> float:
     return float(settings.delivery_fee_inr)
 
 
-def compute_cart_hash(items: List[Dict[str, Any]], restaurant_id: str, total_amount: float) -> str:
+def compute_cart_hash(
+    items: List[Dict[str, Any]],
+    restaurant_id: str,
+    total_amount: float,
+    delivery_address: str = "",
+) -> str:
     canonical = {
         "restaurant_id": restaurant_id,
+        "delivery_address": (delivery_address or "").strip(),
         "items": sorted(
             [
                 {

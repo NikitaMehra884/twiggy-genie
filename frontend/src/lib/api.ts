@@ -12,7 +12,10 @@ export interface Profile {
   diet: "veg" | "jain" | "eggetarian" | "nonveg";
   allergens: string[];
   city: string;
+  phone?: string | null;
   address: string;
+  landmark?: string | null;
+  postal_code?: string | null;
   lat: number | null;
   lng: number | null;
   is_demo_address: boolean;
@@ -97,6 +100,8 @@ export interface Cart {
   budget_ok: boolean;
   user_budget: number;
   requires_high_value_approval: boolean;
+  delivery_address?: string;
+  is_demo_address?: boolean;
   safety_warnings: string[];
 }
 
@@ -106,6 +111,8 @@ export interface PreviewOrder {
   status: string;
   expires_at: string;
   cart: Cart;
+  delivery_address?: string;
+  is_demo_address?: boolean;
   requires_high_value_approval: boolean;
   high_value_threshold: number;
   message: string;

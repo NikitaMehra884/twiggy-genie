@@ -135,17 +135,21 @@ def signup(req: SignupRequest, db: Session = Depends(get_db)) -> AuthResponse:
     db.add(user)
     db.flush()
 
-    demo_lat, demo_lng, demo_addr = get_demo_coordinates(req.city)
+    demo_lat, demo_lng, _demo_addr = get_demo_coordinates(req.city)
     has_custom_coords = req.lat is not None and req.lng is not None
+    clean_address = (req.address or "").strip()
     profile = UserProfile(
         user_id=user.id,
         diet=req.diet,
         allergens=req.allergens,
         city=req.city,
-        address=req.address or demo_addr,
+        phone=(req.phone or "").strip() or None,
+        address=clean_address,
+        landmark=(req.landmark or "").strip() or None,
+        postal_code=(req.postal_code or "").strip() or None,
         lat=req.lat if has_custom_coords else demo_lat,
         lng=req.lng if has_custom_coords else demo_lng,
-        is_demo_address=not has_custom_coords,
+        is_demo_address=not bool(clean_address),
         default_budget=req.default_budget,
         favorite_restaurants=[],
     )
@@ -235,32 +239,55 @@ def update_profile(
     db: Session = Depends(get_db),
 ) -> ProfileResponse:
     profile = commerce.get_or_create_profile(db, user)
+    address_changed = False
     if req.full_name is not None:
         user.full_name = req.full_name.strip()
+    if req.phone is not None:
+        profile.phone = req.phone.strip() or None
     if req.diet is not None:
         profile.diet = req.diet
     if req.allergens is not None:
         profile.allergens = req.allergens
     if req.city is not None:
+        if req.city != profile.city:
+            address_changed = True
         profile.city = req.city
         if req.lat is None and req.lng is None and profile.is_demo_address:
             lat, lng, addr = get_demo_coordinates(req.city)
             profile.lat = lat
             profile.lng = lng
-            if req.address is None:
+            if req.address is None and user.is_eval_user:
                 profile.address = addr
     if req.address is not None:
-        profile.address = req.address
+        new_addr = req.address.strip()
+        if new_addr != (profile.address or "").strip():
+            address_changed = True
+        profile.address = new_addr
+        profile.is_demo_address = False if new_addr else True
+    if req.landmark is not None:
+        new_lm = req.landmark.strip() or None
+        if new_lm != getattr(profile, "landmark", None):
+            address_changed = True
+        profile.landmark = new_lm
+    if req.postal_code is not None:
+        new_pc = req.postal_code.strip() or None
+        if new_pc != getattr(profile, "postal_code", None):
+            address_changed = True
+        profile.postal_code = new_pc
     if req.lat is not None and req.lng is not None:
         profile.lat = req.lat
         profile.lng = req.lng
         profile.is_demo_address = False
+        address_changed = True
     if req.default_budget is not None:
         profile.default_budget = req.default_budget
     if req.spice_preference is not None:
         profile.spice_preference = req.spice_preference
     if req.favorite_restaurants is not None:
         profile.favorite_restaurants = req.favorite_restaurants
+
+    if address_changed:
+        commerce.invalidate_pending_confirmations(db, user.id)
 
     db.commit()
     db.refresh(user)

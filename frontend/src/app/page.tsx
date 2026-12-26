@@ -124,6 +124,11 @@ export default function HomePage() {
   const [health, setHealth] = useState<{ restaurants_seeded: number; dishes_seeded: number } | null>(null);
 
   // Profile form state
+  const [profName, setProfName] = useState("");
+  const [profPhone, setProfPhone] = useState("");
+  const [profAddress, setProfAddress] = useState("");
+  const [profLandmark, setProfLandmark] = useState("");
+  const [profPostal, setProfPostal] = useState("");
   const [profDiet, setProfDiet] = useState<Profile["diet"]>("veg");
   const [profCity, setProfCity] = useState("Bengaluru");
   const [profBudget, setProfBudget] = useState(500);
@@ -139,6 +144,11 @@ export default function HomePage() {
     try {
       const [p, c, o] = await Promise.all([api.profile(), api.cart(), api.orders()]);
       setProfile(p);
+      setProfName(p.full_name);
+      setProfPhone(p.phone || "");
+      setProfAddress(p.address || "");
+      setProfLandmark(p.landmark || "");
+      setProfPostal(p.postal_code || "");
       setProfDiet(p.diet);
       setProfCity(p.city);
       setProfBudget(p.default_budget);
@@ -376,14 +386,20 @@ export default function HomePage() {
     setBusy(true);
     try {
       const updated = await api.updateProfile({
+        full_name: profName.trim() || undefined,
+        phone: profPhone.trim(),
+        address: profAddress.trim(),
+        landmark: profLandmark.trim(),
+        postal_code: profPostal.trim(),
         diet: profDiet,
         city: profCity,
         default_budget: profBudget,
         allergens: profAllergens,
       });
       setProfile(updated);
+      setPreview(null);
       setCart(await api.cart());
-      showToast("ok", "Safety & dietary profile updated.");
+      showToast("ok", "Safety & delivery profile updated. Please re-preview if you had an open confirmation.");
     } catch (err) {
       showToast("err", err instanceof Error ? err.message : "Update failed");
     } finally {
@@ -683,6 +699,7 @@ export default function HomePage() {
                 onClearCart={handleClearCart}
                 onPreviewOrder={handlePreviewOrder}
                 onPlaceOrder={handlePlaceOrder}
+                onEditAddress={() => setTab("profile")}
                 busy={busy}
               />
             </div>
@@ -879,6 +896,7 @@ export default function HomePage() {
                 onClearCart={handleClearCart}
                 onPreviewOrder={handlePreviewOrder}
                 onPlaceOrder={handlePlaceOrder}
+                onEditAddress={() => setTab("profile")}
                 busy={busy}
               />
             </div>
@@ -908,6 +926,10 @@ export default function HomePage() {
                       </div>
                       <p className="mt-1 text-xs text-slate-400">
                         {ord.restaurant_name} · Total ₹{ord.total_amount.toFixed(0)} · ETA ~{ord.eta_minutes ?? "N/A"}m
+                      </p>
+                      <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-400">
+                        <MapPin className="h-3 w-3 text-brand-400" />
+                        <span>{ord.delivery_address}</span>
                       </p>
                     </div>
                     <div className="flex gap-2">
@@ -1042,17 +1064,70 @@ export default function HomePage() {
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-navy-800 bg-navy-950 p-3 text-xs text-slate-400">
-                  <MapPin className="mr-1 inline h-3.5 w-3.5 text-brand-400" />
-                  Delivery Address: <span className="text-slate-200">{profile.address}</span>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Full Name</label>
+                    <input
+                      value={profName}
+                      onChange={(e) => setProfName(e.target.value)}
+                      placeholder="Your name"
+                      className="w-full rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-white outline-none focus:border-brand-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Phone Number</label>
+                    <input
+                      type="tel"
+                      value={profPhone}
+                      onChange={(e) => setProfPhone(e.target.value)}
+                      placeholder="+91 98765 43210"
+                      className="w-full rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-white outline-none focus:border-brand-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 flex items-center gap-1.5 text-xs text-slate-400">
+                    <MapPin className="h-3.5 w-3.5 text-brand-400" /> Delivery Street Address
+                    {profile.is_demo_address && (
+                      <span className="rounded bg-navy-800 px-1.5 py-0.5 text-[10px] text-amber-300">demo</span>
+                    )}
+                  </label>
+                  <input
+                    value={profAddress}
+                    onChange={(e) => setProfAddress(e.target.value)}
+                    placeholder="Flat/House No., Building, Street, Area"
+                    className="w-full rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-white outline-none focus:border-brand-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Landmark (optional)</label>
+                    <input
+                      value={profLandmark}
+                      onChange={(e) => setProfLandmark(e.target.value)}
+                      placeholder="Near Metro Station"
+                      className="w-full rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-white outline-none focus:border-brand-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Postal Code (optional)</label>
+                    <input
+                      value={profPostal}
+                      onChange={(e) => setProfPostal(e.target.value)}
+                      placeholder="560001"
+                      className="w-full rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-white outline-none focus:border-brand-500"
+                    />
+                  </div>
                 </div>
 
                 <button
                   type="submit"
                   disabled={busy}
-                  className="rounded-xl bg-brand-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-600"
+                  className="rounded-xl bg-brand-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-600 disabled:opacity-50"
                 >
-                  Save Profile
+                  {busy ? "Saving..." : "Save Profile & Address"}
                 </button>
               </form>
             )}

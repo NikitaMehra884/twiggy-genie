@@ -21,7 +21,10 @@ class SignupRequest(BaseModel):
     diet: str = Field(default="veg")
     allergens: List[str] = Field(default_factory=list)
     default_budget: float = Field(default=500.0, ge=0, le=100000)
-    address: Optional[str] = None
+    phone: Optional[str] = Field(default=None, max_length=32)
+    address: Optional[str] = Field(default=None, max_length=255)
+    landmark: Optional[str] = Field(default=None, max_length=160)
+    postal_code: Optional[str] = Field(default=None, max_length=20)
     lat: Optional[float] = Field(default=None, ge=-90, le=90)
     lng: Optional[float] = Field(default=None, ge=-180, le=180)
 
@@ -73,7 +76,10 @@ class ProfileResponse(BaseModel):
     diet: str
     allergens: List[str]
     city: str
+    phone: Optional[str] = None
     address: str
+    landmark: Optional[str] = None
+    postal_code: Optional[str] = None
     lat: Optional[float]
     lng: Optional[float]
     is_demo_address: bool
@@ -88,7 +94,10 @@ class ProfileUpdateRequest(BaseModel):
     diet: Optional[str] = None
     allergens: Optional[List[str]] = None
     city: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    phone: Optional[str] = Field(default=None, max_length=32)
     address: Optional[str] = Field(default=None, max_length=255)
+    landmark: Optional[str] = Field(default=None, max_length=160)
+    postal_code: Optional[str] = Field(default=None, max_length=20)
     lat: Optional[float] = Field(default=None, ge=-90, le=90)
     lng: Optional[float] = Field(default=None, ge=-180, le=180)
     default_budget: Optional[float] = Field(default=None, ge=0, le=100000)
@@ -211,6 +220,8 @@ class CartOut(BaseModel):
     budget_ok: bool = True
     user_budget: float = 0.0
     requires_high_value_approval: bool = False
+    delivery_address: str = ""
+    is_demo_address: bool = False
     safety_warnings: List[str] = Field(default_factory=list)
 
 
@@ -220,6 +231,8 @@ class PreviewOrderOut(BaseModel):
     status: str
     expires_at: str
     cart: CartOut
+    delivery_address: str = ""
+    is_demo_address: bool = False
     requires_high_value_approval: bool
     high_value_threshold: float
     message: str

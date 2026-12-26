@@ -32,11 +32,18 @@ auth_limiter = SlidingWindowLimiter(max_requests=60, window_seconds=60)
 chat_limiter = SlidingWindowLimiter(max_requests=120, window_seconds=60)
 
 
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    return request.client.host if request.client else "unknown"
+
+
 def rate_limit_auth(request: Request) -> None:
-    ip = request.client.host if request.client else "unknown"
-    auth_limiter.check(f"auth:{ip}")
+    auth_limiter.check(f"auth:{_client_ip(request)}")
 
 
 def rate_limit_chat(request: Request) -> None:
-    ip = request.client.host if request.client else "unknown"
-    chat_limiter.check(f"chat:{ip}")
+    chat_limiter.check(f"chat:{_client_ip(request)}")

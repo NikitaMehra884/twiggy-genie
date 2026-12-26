@@ -32,13 +32,13 @@ def test_fresh_database_migrates_via_alembic_and_repeats_cleanly(tmp_path: Path)
         assert "alembic_version" in tables
 
         revs = get_alembic_revisions(eng)
-        assert revs == ["675d2357a56c"]
+        assert revs == ["9a1b2c3d4e5f"]
 
         # Repeated upgrade head must succeed as an idempotent no-op
         cfg = build_alembic_config(eng.url.render_as_string(hide_password=False))
         command.upgrade(cfg, "head")
         assert ensure_schema_migrated(eng) == "upgraded_existing"
-        assert get_alembic_revisions(eng) == ["675d2357a56c"]
+        assert get_alembic_revisions(eng) == ["9a1b2c3d4e5f"]
     finally:
         eng.dispose()
 
@@ -102,7 +102,7 @@ def test_existing_unversioned_database_baselines_and_preserves_data(tmp_path: Pa
         # Baseline existing DB safely
         state = ensure_schema_migrated(eng)
         assert state == "baselined_head"
-        assert get_alembic_revisions(eng) == ["675d2357a56c"]
+        assert get_alembic_revisions(eng) == ["9a1b2c3d4e5f"]
 
         # Running alembic upgrade head repeatedly succeeds without touching data
         cfg = build_alembic_config(eng.url.render_as_string(hide_password=False))
